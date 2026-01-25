@@ -99,7 +99,7 @@ metadata:
 spec:
   containers:
   - name: cilium-builder
-    image: quay.io/cilium/cilium-builder:b06b4996f89589352dfd1c98d57b1e94bd877ac3@sha256:2975470883d25742731102fa056aa4fd4ad9523141e5aef15d0f001957503c5a
+    image: quay.io/cilium/cilium-builder:b692b52e827889bba536370220e0f661909b89fa@sha256:af4ae6eacd6897cfcb38cb4bd4f3a0e89619f12d6929e0facaa97af69c2186dd
     workingDir: /cilium
     command: ["/bin/sh", "-c"]
     args:
