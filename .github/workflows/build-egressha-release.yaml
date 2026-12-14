@@ -1,0 +1,80 @@
+name: Build egress gateway HA images
+
+# Build.io: builds the patched cilium agent image (amd64) and pushes it to
+# GHCR. Change IMAGE_TAG for each new build.
+
+on:
+  push:
+    branches:
+      - v1.20.5-egressha
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_TAG: v1.20.5-egressha.1
+
+jobs:
+  test:
+    name: Test pkg/egressgateway
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Unit tests
+        run: go test -count=1 ./pkg/egressgateway/...
+
+      - name: Privileged tests
+        run: |
+          go test -c -o /tmp/egressgateway.test ./pkg/egressgateway/
+          cd pkg/egressgateway
+          sudo PRIVILEGED_TESTS=true /tmp/egressgateway.test -test.count=1 -test.v | grep -E '^(--- |PASS|FAIL|ok)'
+          exit ${PIPESTATUS[0]}
+
+  build-and-push:
+    name: Build and push ${{ matrix.name }}
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: cilium
+            dockerfile: ./images/cilium/Dockerfile
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: release
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ env.IMAGE_TAG }}
+
+      - name: Digest
+        run: echo "ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ env.IMAGE_TAG }}@${{ steps.build.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
