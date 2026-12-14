@@ -3,6 +3,8 @@
 
 package egressgateway
 
+// Modified by Build.io: TestPrivilegedMultigatewayHealthcheck.
+
 import (
 	"context"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/vishvananda/netlink"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/cilium/cilium/pkg/bpf"
 	"github.com/cilium/cilium/pkg/datapath/linux/safenetlink"
@@ -192,7 +195,7 @@ func setupEgressGatewayTestSuite(t *testing.T) *EgressGatewayTestSuite {
 	k.manager, err = newEgressGatewayManager(Params{
 		Logger:            logger,
 		Lifecycle:         lc,
-		Config:            Config{1 * time.Millisecond},
+		Config:            Config{EgressGatewayReconciliationTriggerInterval: 1 * time.Millisecond},
 		DaemonConfig:      &option.DaemonConfig{},
 		IdentityAllocator: identityAllocator,
 		PolicyMap4:        policyMap4,
@@ -1090,6 +1093,109 @@ func TestPrivilegedMultigatewayPolicy(t *testing.T) {
 	}
 	assertEgressRules4(t, policyMap4, assignEndpoints(eps, nodes[:1], ifIndex1, true))
 	assertEgressRules6(t, policyMap6, assignEndpoints(eps, nodes[:1], ifIndex1, false))
+}
+
+// TestPrivilegedMultigatewayHealthcheck checks the policy map of node1 with
+// gateway health checking enabled.
+func TestPrivilegedMultigatewayHealthcheck(t *testing.T) {
+	k := setupEgressGatewayTestSuite(t)
+	createTestInterface(t, k.sysctl, testInterface1, []string{egressCIDR1, egressCIDR1v6})
+
+	link, err := safenetlink.LinkByName(testInterface1)
+	require.NoError(t, err)
+	ifIndex1 := uint32(link.Attrs().Index)
+
+	m := k.manager
+	// The probe loop does not run: the test sets the health state.
+	m.health = newHealthChecker(m.logger, defaultConfig, 4240, func() {})
+	reconcile := func() {
+		run := m.reconciliationEventsCount.Load()
+		m.reconciliationTrigger.TriggerWithReason("test")
+		waitForReconciliationRun(t, m, run)
+	}
+	setHealthy := func(ip string, healthy bool) {
+		m.health.mu.Lock()
+		m.health.gateways[netip.MustParseAddr(ip)].healthy = healthy
+		m.health.mu.Unlock()
+		reconcile()
+	}
+
+	run := m.reconciliationEventsCount.Load()
+	k.policies.sync(t)
+	k.nodes.sync(t)
+	k.endpoints.sync(t)
+	waitForReconciliationRun(t, m, run)
+
+	for _, n := range []struct {
+		name, ip string
+		labels   map[string]string
+	}{{node1, node1IP, nodeGroup1Labels}, {node2, node2IP, nodeGroup2Labels}, {node3, node3IP, nodeGroup3Labels}} {
+		node := newCiliumNode(n.name, n.ip, n.labels)
+		addNodeAndReconcile(t, k, m, &node)
+	}
+
+	var eps []*k8sTypes.CiliumEndpoint
+	for i, ip := range []string{ep1IP, ep2IP, ep3IP, ep4IP} {
+		ep, _ := newEndpointAndIdentity(fmt.Sprintf("ep-%d", i+1), ip, "", ep1Labels)
+		addEndpointAndReconcile(t, m, k.endpoints, &ep)
+		eps = append(eps, &ep)
+	}
+
+	// Gateway side: node1 is a gateway of the policy, so it SNATs traffic of
+	// all endpoints with its own egress IP, whatever the health state.
+	policy := policyParams{
+		name:             "policy-1",
+		endpointLabels:   ep1Labels,
+		destinationCIDRs: []string{destCIDR},
+		policyGwParams: []policyGatewayParams{
+			{nodeLabels: nodeGroup1Labels, iface: testInterface1},
+			{nodeLabels: nodeGroup2Labels, iface: testInterface1},
+		},
+	}
+	addPolicyAndReconcile(t, m, k.policies, &policy)
+	require.Equal(t, sets.New(netip.MustParseAddr(node2IP)), sets.KeySet(m.health.gateways))
+
+	var rules []egressRule
+	for _, ep := range eps {
+		rules = append(rules, egressRule{ep.Networking.Addressing[0].IPV4, destCIDR, egressIP1, node1IP, ifIndex1})
+	}
+	assertEgressRules4(t, m.policyMap4V2, rules)
+	setHealthy(node2IP, false)
+	assertEgressRules4(t, m.policyMap4V2, rules)
+
+	// Source side: node1 is not a gateway, so it selects healthy gateways by
+	// rendezvous hash.
+	policy.policyGwParams = []policyGatewayParams{
+		{nodeLabels: nodeGroup2Labels, iface: testInterface1},
+		{nodeLabels: nodeGroup3Labels, iface: testInterface1},
+	}
+	addPolicyAndReconcile(t, m, k.policies, &policy)
+	require.Equal(t, sets.New(netip.MustParseAddr(node2IP), netip.MustParseAddr(node3IP)), sets.KeySet(m.health.gateways))
+
+	expect := func(candidates ...string) []egressRule {
+		var rules []egressRule
+		for _, ep := range eps {
+			var best string
+			var bestWeight uint64
+			for _, gw := range candidates {
+				if w := rendezvousWeight(ep.UID, netip.MustParseAddr(gw)); best == "" || w > bestWeight {
+					best, bestWeight = gw, w
+				}
+			}
+			rules = append(rules, egressRule{ep.Networking.Addressing[0].IPV4, destCIDR, zeroIP4, best, 0})
+		}
+		return rules
+	}
+
+	// node2 is still unhealthy from above.
+	assertEgressRules4(t, m.policyMap4V2, expect(node3IP))
+	setHealthy(node2IP, true)
+	assertEgressRules4(t, m.policyMap4V2, expect(node2IP, node3IP))
+	setHealthy(node3IP, false)
+	assertEgressRules4(t, m.policyMap4V2, expect(node2IP))
+	// No healthy gateway: fall back to all gateways.
+	setHealthy(node2IP, false)
+	assertEgressRules4(t, m.policyMap4V2, expect(node2IP, node3IP))
 }
 
 func TestCell(t *testing.T) {

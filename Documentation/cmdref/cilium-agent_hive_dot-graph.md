@@ -67,6 +67,11 @@ cilium-agent hive dot-graph [flags]
       --dns-max-ips-per-restored-rule int                         Maximum number of IPs to maintain for each restored DNS rule (default 1000)
       --dnsproxy-concurrency-processing-grace-period duration     Grace time to wait when DNS proxy concurrent limit has been reached during DNS message processing
       --dynamic-lifecycle-config string                           List of dynamic lifecycle features and their configuration including the dependencies (default "[]")
+      --egress-gateway-healthcheck-enabled                        Probe the gateways of egress gateway policies and select only healthy gateways. A gateway node SNATs traffic from all endpoints of its policies
+      --egress-gateway-healthcheck-failure-threshold int          Consecutive failed probes after which an egress gateway is unhealthy (default 2)
+      --egress-gateway-healthcheck-interval duration              Time between probes of each egress gateway (default 1s)
+      --egress-gateway-healthcheck-success-threshold int          Consecutive successful probes after which an egress gateway is healthy again (default 2)
+      --egress-gateway-healthcheck-timeout duration               Timeout of one egress gateway probe (default 2s)
       --egress-gateway-policy-map-max int                         Maximum number of entries in egress gateway policy map (default 16384)
       --egress-gateway-reconciliation-trigger-interval duration   Time between triggers of egress gateway state reconciliations (default 1s)
       --enable-active-connection-tracking                         Count open and active connections to services, grouped by zones defined in fixed-zone-mapping.

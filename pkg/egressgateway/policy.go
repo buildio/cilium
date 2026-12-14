@@ -3,6 +3,8 @@
 
 package egressgateway
 
+// Modified by Build.io: health-aware gateway selection (forEachEndpointAndCIDR).
+
 import (
 	"fmt"
 	"hash/fnv"
@@ -372,8 +374,9 @@ func computeEndpointHash(endpointUID types.UID) uint32 {
 // with a boolean value indicating if the CIDR belongs to the excluded ones and
 // the gatewayConfig of the receiver policy.
 // For multigateway policies the gateways are ordered by IP and paired with each
-// endpoint using the hash of the endpoint UID.
-func (config *PolicyConfig) forEachEndpointAndCIDR(f func(netip.Addr, netip.Prefix, bool, *gatewayConfig)) {
+// endpoint using the hash of the endpoint UID. If healthy is not nil, gateway
+// health checking is enabled and selectGateway picks the gateway.
+func (config *PolicyConfig) forEachEndpointAndCIDR(healthy func(netip.Addr) bool, f func(netip.Addr, netip.Prefix, bool, *gatewayConfig)) {
 	// Sort gateways to get consistent assignments across nodes.
 	slices.SortFunc(config.gatewayConfigs, func(a, b gatewayConfig) int {
 		return a.gatewayIP.Compare(b.gatewayIP)
@@ -381,7 +384,9 @@ func (config *PolicyConfig) forEachEndpointAndCIDR(f func(netip.Addr, netip.Pref
 
 	for _, endpoint := range config.matchedEndpoints {
 		var gateway *gatewayConfig
-		if len(config.gatewayConfigs) > 1 {
+		if healthy != nil {
+			gateway = selectGateway(config.gatewayConfigs, endpoint.id, healthy)
+		} else if len(config.gatewayConfigs) > 1 {
 			index := computeEndpointHash(endpoint.id) % uint32(len(config.gatewayConfigs))
 			gateway = &config.gatewayConfigs[index]
 		} else {

@@ -345,6 +345,24 @@ configuration options as the ``egressGateway`` field:
     ``nodeSelector`` fields is added or removed, the list of gateways will change and the endpoints
     will be reassigned.
 
+.. note::
+
+    Gateway health checking (``--egress-gateway-healthcheck-enabled``, default off; set
+    ``egress-gateway-healthcheck-enabled: "true"`` in the ``cilium-config`` ConfigMap, for example
+    with the Helm value ``extraConfig``) removes failed gateways from the selection. Each agent
+    sends ``GET /hello`` to the cilium-health port (``--cluster-health-port``, default 4240) on the
+    node IP of every remote gateway, once per ``--egress-gateway-healthcheck-interval`` (default 1s),
+    with ``--egress-gateway-healthcheck-timeout`` (default 2s). A gateway becomes unhealthy after
+    ``--egress-gateway-healthcheck-failure-threshold`` (default 2) consecutive failures, and healthy
+    again after ``--egress-gateway-healthcheck-success-threshold`` (default 2) consecutive
+    successes. Endpoints are assigned to the healthy gateways with rendezvous hashing, so a gateway
+    that leaves or joins moves only its own endpoints. If no gateway is healthy, all gateways are
+    used. A gateway node SNATs the traffic of all endpoints selected by a policy in which it is a
+    gateway, so nodes that disagree about health do not drop traffic. As a consequence, endpoints
+    on a gateway node always egress through that node. This mode requires
+    ``--enable-health-checking`` (the default).
+    (Modified by Build.io.)
+
 .. warning::
 
     As with single-gateway policies, changing the gateway node will break existing egress connections.

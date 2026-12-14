@@ -110,6 +110,11 @@ cilium-agent [flags]
       --dnsproxy-enable-transparent-mode                          Enable DNS proxy transparent mode
       --dnsproxy-socket-linger-timeout int                        Timeout (in seconds) when closing the connection between the DNS proxy and the upstream server. If set to 0, the connection is closed immediately (with TCP RST). If set to -1, the connection is closed asynchronously in the background (default 10)
       --dynamic-lifecycle-config string                           List of dynamic lifecycle features and their configuration including the dependencies (default "[]")
+      --egress-gateway-healthcheck-enabled                        Probe the gateways of egress gateway policies and select only healthy gateways. A gateway node SNATs traffic from all endpoints of its policies
+      --egress-gateway-healthcheck-failure-threshold int          Consecutive failed probes after which an egress gateway is unhealthy (default 2)
+      --egress-gateway-healthcheck-interval duration              Time between probes of each egress gateway (default 1s)
+      --egress-gateway-healthcheck-success-threshold int          Consecutive successful probes after which an egress gateway is healthy again (default 2)
+      --egress-gateway-healthcheck-timeout duration               Timeout of one egress gateway probe (default 2s)
       --egress-gateway-policy-map-max int                         Maximum number of entries in egress gateway policy map (default 16384)
       --egress-gateway-reconciliation-trigger-interval duration   Time between triggers of egress gateway state reconciliations (default 1s)
       --egress-masquerade-interfaces strings                      Limit iptables-based egress masquerading to interfaces selector

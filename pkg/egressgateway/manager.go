@@ -3,6 +3,8 @@
 
 package egressgateway
 
+// Modified by Build.io: egress gateway health checking (Config, Manager wiring).
+
 import (
 	"cmp"
 	"context"
@@ -74,14 +76,30 @@ type Config struct {
 	// Default amount of time between triggers of egress gateway state
 	// reconciliations are invoked
 	EgressGatewayReconciliationTriggerInterval time.Duration
+
+	// Gateway health checking for multi-gateway policies
+	EgressGatewayHealthcheckEnabled          bool
+	EgressGatewayHealthcheckInterval         time.Duration
+	EgressGatewayHealthcheckTimeout          time.Duration
+	EgressGatewayHealthcheckFailureThreshold int
+	EgressGatewayHealthcheckSuccessThreshold int
 }
 
 var defaultConfig = Config{
 	EgressGatewayReconciliationTriggerInterval: 1 * time.Second,
+	EgressGatewayHealthcheckInterval:           1 * time.Second,
+	EgressGatewayHealthcheckTimeout:            2 * time.Second,
+	EgressGatewayHealthcheckFailureThreshold:   2,
+	EgressGatewayHealthcheckSuccessThreshold:   2,
 }
 
 func (def Config) Flags(flags *pflag.FlagSet) {
 	flags.Duration("egress-gateway-reconciliation-trigger-interval", def.EgressGatewayReconciliationTriggerInterval, "Time between triggers of egress gateway state reconciliations")
+	flags.Bool("egress-gateway-healthcheck-enabled", def.EgressGatewayHealthcheckEnabled, "Probe the gateways of egress gateway policies and select only healthy gateways. A gateway node SNATs traffic from all endpoints of its policies")
+	flags.Duration("egress-gateway-healthcheck-interval", def.EgressGatewayHealthcheckInterval, "Time between probes of each egress gateway")
+	flags.Duration("egress-gateway-healthcheck-timeout", def.EgressGatewayHealthcheckTimeout, "Timeout of one egress gateway probe")
+	flags.Int("egress-gateway-healthcheck-failure-threshold", def.EgressGatewayHealthcheckFailureThreshold, "Consecutive failed probes after which an egress gateway is unhealthy")
+	flags.Int("egress-gateway-healthcheck-success-threshold", def.EgressGatewayHealthcheckSuccessThreshold, "Consecutive successful probes after which an egress gateway is healthy again")
 }
 
 // The egressgateway manager stores the internal data tracking the node, policy,
@@ -146,6 +164,9 @@ type Manager struct {
 	reconciliationEventsCount atomic.Uint64
 
 	sysctl sysctl.Sysctl
+
+	// health probes the gateways. It is nil if health checking is disabled.
+	health *healthChecker
 
 	db            *statedb.DB
 	deviceTable   statedb.Table[*tables.Device]
@@ -260,6 +281,12 @@ func newEgressGatewayManager(p Params) (*Manager, error) {
 
 	manager.reconciliationTrigger = t
 
+	if p.Config.EgressGatewayHealthcheckEnabled {
+		manager.health = newHealthChecker(p.Logger, p.Config, p.DaemonConfig.ClusterHealthPort, func() {
+			manager.reconciliationTrigger.TriggerWithReason("gateway health changed")
+		})
+	}
+
 	var wg sync.WaitGroup
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -268,6 +295,11 @@ func newEgressGatewayManager(p Params) (*Manager, error) {
 			wg.Go(func() {
 				manager.processEvents(ctx)
 			})
+			if manager.health != nil {
+				wg.Go(func() {
+					manager.health.run(ctx)
+				})
+			}
 
 			return nil
 		},
@@ -607,6 +639,15 @@ func (manager *Manager) regenerateGatewayConfigs() {
 	}
 }
 
+// gatewayHealthy returns the gateway health function, or nil if health
+// checking is disabled.
+func (manager *Manager) gatewayHealthy() func(netip.Addr) bool {
+	if manager.health == nil {
+		return nil
+	}
+	return manager.health.healthy
+}
+
 func (manager *Manager) relaxRPFilter() error {
 	var sysSettings []tables.Sysctl
 	ifSet := make(map[string]struct{})
@@ -693,7 +734,7 @@ func (manager *Manager) updateEgressRules4() {
 	}
 
 	for _, policyConfig := range manager.policyConfigs {
-		policyConfig.forEachEndpointAndCIDR(addEgressRule)
+		policyConfig.forEachEndpointAndCIDR(manager.gatewayHealthy(), addEgressRule)
 	}
 
 	// Remove all the entries marked as stale.
@@ -773,7 +814,7 @@ func (manager *Manager) updateEgressRules4V2() {
 	}
 
 	for _, policyConfig := range manager.policyConfigs {
-		policyConfig.forEachEndpointAndCIDR(addEgressRule)
+		policyConfig.forEachEndpointAndCIDR(manager.gatewayHealthy(), addEgressRule)
 	}
 
 	// Remove all the entries marked as stale.
@@ -853,7 +894,7 @@ func (manager *Manager) updateEgressRules6() {
 	}
 
 	for _, policyConfig := range manager.policyConfigs {
-		policyConfig.forEachEndpointAndCIDR(addEgressRule)
+		policyConfig.forEachEndpointAndCIDR(manager.gatewayHealthy(), addEgressRule)
 	}
 
 	for policyKey := range stale {
@@ -894,6 +935,9 @@ func (manager *Manager) reconcileLocked() {
 
 	if manager.eventBitmapIsSet(eventK8sSyncDone, eventAddPolicy, eventDeletePolicy, eventUpdateNode, eventDeleteNode) {
 		manager.regenerateGatewayConfigs()
+		if manager.health != nil {
+			manager.health.setTargets(healthcheckTargets(manager.policyConfigs))
+		}
 
 		// Sysctl updates are handled by a reconciler, with the initial update attempting to wait some time
 		// for a synchronous reconciliation. Thus these updates are already resilient so in case of failure
